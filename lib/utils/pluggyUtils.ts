@@ -783,3 +783,40 @@ export function validSuggestionAnswers(
 
   return valid;
 }
+
+// Whether the automatic sync may book an account's outflows with no human in
+// the loop. Only card accounts: a card row's description names the merchant
+// ("NETFLIX"), so a BillMapping keyed by description is a merchant mapping. A
+// bank row's description names the payment method ("PAGAMENTO DE BOLETO",
+// "DEB PIX CHAVE") and is shared by every payee, so one learned mapping booked
+// the school, the insurer and the court fee under the same category. Bank
+// outflows therefore always stop in review, pre-filled by the suggestion pass.
+export function autoImportsExpenses(account: Pick<PluggyAccountLike, 'kind'>): boolean {
+  return account.kind === 'CREDIT';
+}
+
+// The payee of an outflow, as a stable key for the payee history in the
+// suggestion pass: the receiver's CPF/CNPJ (digits only), else its name.
+// Pluggy sends documentNumber as `{ type, value }` on the live payload, and the
+// SDK type says string, so both shapes are read.
+export function receiverKey(raw: unknown): string | undefined {
+  const receiver = (raw as { paymentData?: { receiver?: unknown } | null } | null)?.paymentData?.receiver as
+    | { documentNumber?: unknown; name?: unknown }
+    | null
+    | undefined;
+  if (!receiver) return undefined;
+
+  const doc = receiver.documentNumber;
+  const docValue =
+    typeof doc === 'string' ? doc : typeof doc === 'object' && doc !== null ? (doc as { value?: unknown }).value : undefined;
+  if (typeof docValue === 'string') {
+    const digits = docValue.replace(/\D/g, '');
+    if (digits.length >= 11) return `doc:${digits}`;
+  }
+
+  if (typeof receiver.name === 'string') {
+    const name = receiver.name.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (name) return `name:${name}`;
+  }
+  return undefined;
+}
