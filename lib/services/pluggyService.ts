@@ -42,7 +42,11 @@ import {
   PluggyAccountLike,
   suggestionBatch,
   validSuggestionAnswers,
+  autoImportsExpenses,
+  isGenericBankDescription,
+  receiverKey,
   SuggestionSource,
+  SuggestionAnswer,
 } from '../utils/pluggyUtils';
 import { billMappingKey } from '../utils/billUtils';
 import {
@@ -994,20 +998,27 @@ async function autoImportExpenses(result: AutoImportResult): Promise<void> {
   // enabled: false means "fetched into staging but never imported" — a row
   // staged while its account was still enabled must stop being auto-imported
   // the moment the account is disabled, so this is a query filter, not just a
-  // gate on new rows.
-  const enabledAccountIds = (
-    await PluggyAccount.find({ enabled: true }).select('accountId').lean<{ accountId: string }[]>()
-  ).map(a => a.accountId);
-  if (enabledAccountIds.length === 0) return;
+  // gate on new rows. Bank accounts are left out too (autoImportsExpenses):
+  // their rows stay pending for review, counted as stillPending below.
+  const accounts = await PluggyAccount.find({ enabled: true })
+    .select('accountId kind')
+    .lean<{ accountId: string; kind: 'BANK' | 'CREDIT' }[]>();
+  const autoAccountIds = new Set(accounts.filter(autoImportsExpenses).map(a => a.accountId));
+  if (accounts.length === 0) return;
 
   const rows = await PluggyTransaction.find({
     status: 'pending',
     direction: 'outflow',
     pluggyStatus: 'POSTED',
-    accountId: { $in: enabledAccountIds },
+    accountId: { $in: accounts.map(a => a.accountId) },
   });
 
   for (const row of rows) {
+    if (!autoAccountIds.has(row.accountId)) {
+      result.stillPending++;
+      continue;
+    }
+
     const mapping = await BillMapping.findOne({ description: billMappingKey(row.description) });
     if (!mapping) {
       result.stillPending++;
@@ -1162,6 +1173,46 @@ interface PendingSuggestionRow {
   suggestedType?: string;
   suggestedSubtype?: string;
   suggestionAttemptedAt?: Date;
+  raw?: unknown;
+}
+
+// The latest classification each payee got, read off the imported rows that
+// paid it (receiverKey) and the Expense each one booked. This is the history
+// for a row that names its payee: its description ("PAGAMENTO DE BOLETO")
+// names the payment method and is shared by every payee, so a lookup by
+// description would pre-fill (and pre-check) the last boleto's category on
+// all of them. Only a live Expense counts: one the user deleted is no answer.
+async function payeeHistory(
+  keys: Set<string>,
+  categories: { name: string; subtypes: string[] }[]
+): Promise<Map<string, SuggestionAnswer>> {
+  if (keys.size === 0) return new Map();
+
+  const imported = await PluggyTransaction.find(
+    { status: 'imported', direction: 'outflow', 'raw.paymentData.receiver': { $ne: null } },
+    'date importedExpenseIds raw.paymentData.receiver'
+  )
+    .sort({ date: -1, _id: -1 })
+    .lean<{ importedExpenseIds?: string[]; raw?: unknown }[]>();
+
+  const candidates = imported.flatMap(row => {
+    const key = receiverKey(row.raw);
+    const expenseId = row.importedExpenseIds?.[0];
+    return key && keys.has(key) && expenseId ? [{ key, expenseId }] : [];
+  });
+  if (candidates.length === 0) return new Map();
+
+  const expenses = await Expense.find({ _id: { $in: candidates.map(c => c.expenseId) } }, 'type subtype').lean<
+    { _id: unknown; type: string; subtype?: string }[]
+  >();
+  const expenseById = new Map(expenses.map(e => [String(e._id), e]));
+
+  const latest: Record<string, unknown> = {};
+  for (const { key, expenseId } of candidates) {
+    const expense = expenseById.get(expenseId);
+    if (expense && !(key in latest)) latest[key] = { type: expense.type, subtype: expense.subtype };
+  }
+  return new Map(Object.entries(validSuggestionAnswers(latest, categories)));
 }
 
 // One GPT call per (direction, chunk) classifying the descriptions the
@@ -1295,7 +1346,7 @@ export async function suggestStagedCategories(): Promise<SuggestStagedResult> {
 
   const rows = await PluggyTransaction.find(
     { status: 'pending' },
-    'pluggyId direction description suggestedType suggestedSubtype suggestionAttemptedAt'
+    'pluggyId direction description suggestedType suggestedSubtype suggestionAttemptedAt raw.paymentData.receiver'
   ).lean<PendingSuggestionRow[]>();
 
   // Only rows with NO suggestion at all are eligible. A row that already
@@ -1311,8 +1362,26 @@ export async function suggestStagedCategories(): Promise<SuggestStagedResult> {
 
   if (needsSuggestion.length === 0) return result;
 
-  const { expenses: expenseDescriptions, incomes: incomeDescriptions } =
-    suggestionBatch(needsSuggestion);
+  // Outflows that name their payee are suggested from the payee's history
+  // only — never from the description (history or model), which on these rows
+  // is the payment method, not the merchant. No payee history yet means no
+  // suggestion: the user picks once and the next payment to that payee has one.
+  const payeeOf = new Map<PendingSuggestionRow, string>();
+  for (const row of needsSuggestion) {
+    const key = row.direction === 'outflow' ? receiverKey(row.raw) : undefined;
+    if (key) payeeOf.set(row, key);
+  }
+  const payeeAnswers = await payeeHistory(new Set(payeeOf.values()), expenseCategories);
+
+  // A generic bank description whose receiver data is missing has no payee
+  // to look up, and its description is no answer either: the old expenses
+  // named "PAGAMENTO DE BOLETO" carry whatever the last boleto was. It stays
+  // without a suggestion (and is never sent to the model).
+  const { expenses: expenseDescriptions, incomes: incomeDescriptions } = suggestionBatch(
+    needsSuggestion.filter(
+      row => !payeeOf.has(row) && !(row.direction === 'outflow' && isGenericBankDescription(row.description))
+    )
+  );
 
   // --- history: the latest already-classified record with the same description
   // History goes through validSuggestionAnswers like the model's answers: a
@@ -1355,7 +1424,7 @@ export async function suggestStagedCategories(): Promise<SuggestStagedResult> {
     Object.entries(validSuggestionAnswers(latestByName(incomeDocs), incomeCategories))
   );
 
-  result.historyHits = expenseHistory.size + incomeHistory.size;
+  result.historyHits = payeeAnswers.size + expenseHistory.size + incomeHistory.size;
 
   // --- AI: batched calls per direction, only for what history missed and
   // the model has not already failed on (suggestionAttemptedAt). A
@@ -1411,6 +1480,25 @@ export async function suggestStagedCategories(): Promise<SuggestStagedResult> {
       },
     });
   for (const row of needsSuggestion) {
+    const payee = payeeOf.get(row);
+    if (payee !== undefined) {
+      const answer = payeeAnswers.get(payee);
+      if (!answer) continue;
+      bulkOps.push({
+        updateOne: {
+          filter: { _id: row._id, status: 'pending' },
+          update: {
+            $set: {
+              suggestedType: answer.type,
+              ...(answer.subtype !== undefined && { suggestedSubtype: answer.subtype }),
+              suggestedBy: 'history',
+            },
+          },
+        },
+      });
+      result.expensesSuggested++;
+      continue;
+    }
     if (row.direction === 'outflow') {
       const historyAnswer = expenseHistory.get(row.description);
       const aiAnswer = aiExpenses[row.description];
@@ -1492,6 +1580,16 @@ async function upsertReviewedMapping(
   item: ImportStagedItem
 ): Promise<void> {
   if (!item.newMapping) return;
+
+  // Only card rows teach a mapping (the same rule as autoImportsExpenses): a
+  // bank row's description is the payment method, so confirming one boleto
+  // would re-create the "pagamento de boleto" mapping migration 004 deletes
+  // and label every later payee with this one's category. Bank rows learn
+  // through the payee history of the suggestion pass instead.
+  const account = await PluggyAccount.findOne({ accountId: row.accountId })
+    .select('kind')
+    .lean<{ kind: 'BANK' | 'CREDIT' } | null>();
+  if (!account || !autoImportsExpenses(account)) return;
 
   // A reclassification to a type with no subtype must CLEAR the stored one,
   // not leave it. Mongoose drops `undefined` keys from an update, so
