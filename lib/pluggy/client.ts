@@ -174,6 +174,8 @@ export interface PluggyAccountsResponse {
   results: PluggyAccountApi[];
 }
 
+export type PluggyDocumentNumber = string | { type?: string | null; value?: string | null };
+
 export interface PluggyTransactionApi {
   id: string;
   accountId: string;
@@ -201,8 +203,11 @@ export interface PluggyTransactionApi {
   type?: string; // 'DEBIT' | 'CREDIT'
   paymentData?: {
     paymentMethod?: string | null;
-    payer?: { documentNumber?: string | null; accountId?: string | null } | null;
-    receiver?: { documentNumber?: string | null; accountId?: string | null } | null;
+    // The live payload sends documentNumber as `{ type: 'CPF' | 'CNPJ', value:
+    // '006.849.320-75' }`; the plain string is kept for the SDK's own typing.
+    // Read it through documentDigits, never compare it directly.
+    payer?: { documentNumber?: PluggyDocumentNumber | null; accountId?: string | null; name?: string | null } | null;
+    receiver?: { documentNumber?: PluggyDocumentNumber | null; accountId?: string | null; name?: string | null } | null;
   } | null;
   creditCardMetadata?: {
     installmentNumber?: number | null;

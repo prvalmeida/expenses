@@ -287,13 +287,27 @@ const CARD_BILL_PATTERNS = [
   /PAGAMENTO\s+CART[AÃ]O/i,
 ];
 
+// A CPF/CNPJ as bare digits, from either shape Pluggy uses: the SDK types
+// documentNumber as a string, but the live payload sends `{ type, value }`
+// with the punctuation in ("006.849.320-75"). Comparing that object against
+// the env's strings never matched, so the own-transfer rule was dead in
+// production. Anything shorter than a CPF (11 digits) is not a document.
+export function documentDigits(doc: unknown): string | undefined {
+  const value =
+    typeof doc === 'string' ? doc : typeof doc === 'object' && doc !== null ? (doc as { value?: unknown }).value : undefined;
+  if (typeof value !== 'string') return undefined;
+  const digits = value.replace(/\D/g, '');
+  return digits.length >= 11 ? digits : undefined;
+}
+
+// Normalized the same way, so "006.849.320-75" in the env works too.
 function ownDocumentsFromEnv(): Set<string> {
   const raw = process.env.PLUGGY_OWN_DOCUMENTS ?? '';
   return new Set(
     raw
       .split(',')
-      .map(s => s.trim())
-      .filter(Boolean)
+      .map(s => documentDigits(s.trim()))
+      .filter((d): d is string => d !== undefined)
   );
 }
 
@@ -325,14 +339,18 @@ export const PLUGGY_IGNORE_RULES: IgnoreRule[] = [
     // if it were a transfer. The transfer itself is still caught because it
     // posts as an outflow row on one linked account and an inflow row on the
     // other, each of which has the *other* household account as counterparty.
+    //
+    // The document check runs on OUTFLOWS only. Money sent to an own CPF left
+    // for another own account and is not spending. Money arriving FROM an own
+    // CPF is not safely a transfer: the monthly salary reaches the Caixa
+    // account by TED with the holder's own CPF as payer (salary-account
+    // portability), and ignoring it would drop the income silently. Those
+    // inflows stay in review; the linked-account check below still covers
+    // both directions.
     test: ({ tx, direction, context }) => {
-      const ownDocuments = ownDocumentsFromEnv();
-      const counterpartyDoc =
-        direction === 'outflow'
-          ? (tx.paymentData?.receiver?.documentNumber ?? undefined)
-          : (tx.paymentData?.payer?.documentNumber ?? undefined);
-      if (counterpartyDoc && ownDocuments.has(counterpartyDoc)) {
-        return true;
+      if (direction === 'outflow') {
+        const receiverDoc = documentDigits(tx.paymentData?.receiver?.documentNumber);
+        if (receiverDoc && ownDocumentsFromEnv().has(receiverDoc)) return true;
       }
 
       const counterpartyAccountId =
@@ -797,8 +815,7 @@ export function autoImportsExpenses(account: Pick<PluggyAccountLike, 'kind'>): b
 
 // The payee of an outflow, as a stable key for the payee history in the
 // suggestion pass: the receiver's CPF/CNPJ (digits only), else its name.
-// Pluggy sends documentNumber as `{ type, value }` on the live payload, and the
-// SDK type says string, so both shapes are read.
+// Both documentNumber shapes are read (documentDigits).
 export function receiverKey(raw: unknown): string | undefined {
   const receiver = (raw as { paymentData?: { receiver?: unknown } | null } | null)?.paymentData?.receiver as
     | { documentNumber?: unknown; name?: unknown }
@@ -806,13 +823,8 @@ export function receiverKey(raw: unknown): string | undefined {
     | undefined;
   if (!receiver) return undefined;
 
-  const doc = receiver.documentNumber;
-  const docValue =
-    typeof doc === 'string' ? doc : typeof doc === 'object' && doc !== null ? (doc as { value?: unknown }).value : undefined;
-  if (typeof docValue === 'string') {
-    const digits = docValue.replace(/\D/g, '');
-    if (digits.length >= 11) return `doc:${digits}`;
-  }
+  const digits = documentDigits(receiver.documentNumber);
+  if (digits) return `doc:${digits}`;
 
   if (typeof receiver.name === 'string') {
     const name = receiver.name.trim().replace(/\s+/g, ' ').toLowerCase();
