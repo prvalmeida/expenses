@@ -1,5 +1,5 @@
 import { PluggyTransactionApi } from '../pluggy/client';
-import { isPlausibleInstallment } from './billUtils';
+import { billMappingKey, isPlausibleInstallment } from './billUtils';
 import { MAX_INSTALLMENTS } from '../api/schemas/common';
 import { addMonthsClamped, installmentDates } from './dateUtils';
 import { InstallmentSeriesKey, installmentKeyId, sameInstallmentValue } from './installmentKeys';
@@ -813,6 +813,16 @@ export function autoImportsExpenses(account: Pick<PluggyAccountLike, 'kind'>): b
   return account.kind === 'CREDIT';
 }
 
+// Bank descriptions (billMappingKey form) that name the payment method, not
+// the payee. Each one is shared by every payee, so neither a BillMapping nor
+// a description-history/model suggestion may be keyed on it — even on a row
+// whose receiver data is missing.
+export const GENERIC_BANK_DESCRIPTIONS = ['pagamento de boleto', 'deb pix chave'];
+
+export function isGenericBankDescription(description: string): boolean {
+  return GENERIC_BANK_DESCRIPTIONS.includes(billMappingKey(description));
+}
+
 // The payee of an outflow, as a stable key for the payee history in the
 // suggestion pass: the receiver's CPF/CNPJ (digits only), else its name.
 // Both documentNumber shapes are read (documentDigits).
@@ -827,7 +837,15 @@ export function receiverKey(raw: unknown): string | undefined {
   if (digits) return `doc:${digits}`;
 
   if (typeof receiver.name === 'string') {
-    const name = receiver.name.trim().replace(/\s+/g, ' ').toLowerCase();
+    // Folded like the model-answer matching (accents, case, spacing), so the
+    // same payee spelled "JOÃO" on one payment and "JOAO" on the next keeps
+    // one history.
+    const name = receiver.name
+      .normalize('NFD')
+      .replace(/\p{Diacritic}/gu, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
     if (name) return `name:${name}`;
   }
   return undefined;

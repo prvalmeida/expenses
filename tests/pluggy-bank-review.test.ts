@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { autoImportsExpenses, receiverKey } from '../lib/utils/pluggyUtils';
+import { autoImportsExpenses, isGenericBankDescription, receiverKey } from '../lib/utils/pluggyUtils';
 
 test('autoImportsExpenses: only card accounts auto-import; bank outflows stop in review', () => {
   assert.equal(autoImportsExpenses({ kind: 'CREDIT' }), true);
@@ -37,6 +37,19 @@ test('receiverKey: falls back to the normalized name when there is no usable doc
     receiverKey({ paymentData: { receiver: { documentNumber: { type: 'CPF', value: '123' }, name: 'X' } } }),
     'name:x'
   );
+});
+
+test('receiverKey: the name fallback folds accents, so one payee keeps one history', () => {
+  const byName = (name: string) => receiverKey({ paymentData: { receiver: { name } } });
+  assert.equal(byName('JOÃO  Conceição'), 'name:joao conceicao');
+  assert.equal(byName('João Conceição'), byName('JOAO CONCEICAO'));
+});
+
+test('isGenericBankDescription: matches the payment-method descriptions in any case/spacing, nothing else', () => {
+  assert.equal(isGenericBankDescription('PAGAMENTO DE BOLETO'), true);
+  assert.equal(isGenericBankDescription('  Deb  Pix   Chave '), true);
+  assert.equal(isGenericBankDescription('PAGAMENTO DE BOLETO ALLIANZ'), false);
+  assert.equal(isGenericBankDescription('NETFLIX.COM'), false);
 });
 
 test('receiverKey: no receiver means no payee (IOF, juros, pix by key without data)', () => {

@@ -43,6 +43,7 @@ import {
   suggestionBatch,
   validSuggestionAnswers,
   autoImportsExpenses,
+  isGenericBankDescription,
   receiverKey,
   SuggestionSource,
   SuggestionAnswer,
@@ -1372,8 +1373,14 @@ export async function suggestStagedCategories(): Promise<SuggestStagedResult> {
   }
   const payeeAnswers = await payeeHistory(new Set(payeeOf.values()), expenseCategories);
 
+  // A generic bank description whose receiver data is missing has no payee
+  // to look up, and its description is no answer either: the old expenses
+  // named "PAGAMENTO DE BOLETO" carry whatever the last boleto was. It stays
+  // without a suggestion (and is never sent to the model).
   const { expenses: expenseDescriptions, incomes: incomeDescriptions } = suggestionBatch(
-    needsSuggestion.filter(row => !payeeOf.has(row))
+    needsSuggestion.filter(
+      row => !payeeOf.has(row) && !(row.direction === 'outflow' && isGenericBankDescription(row.description))
+    )
   );
 
   // --- history: the latest already-classified record with the same description
@@ -1573,6 +1580,16 @@ async function upsertReviewedMapping(
   item: ImportStagedItem
 ): Promise<void> {
   if (!item.newMapping) return;
+
+  // Only card rows teach a mapping (the same rule as autoImportsExpenses): a
+  // bank row's description is the payment method, so confirming one boleto
+  // would re-create the "pagamento de boleto" mapping migration 004 deletes
+  // and label every later payee with this one's category. Bank rows learn
+  // through the payee history of the suggestion pass instead.
+  const account = await PluggyAccount.findOne({ accountId: row.accountId })
+    .select('kind')
+    .lean<{ kind: 'BANK' | 'CREDIT' } | null>();
+  if (!account || !autoImportsExpenses(account)) return;
 
   // A reclassification to a type with no subtype must CLEAR the stored one,
   // not leave it. Mongoose drops `undefined` keys from an update, so

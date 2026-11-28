@@ -2,15 +2,14 @@ import Expense from '../models/Expense';
 import { BillMapping } from '../models/BillMapping';
 import { PluggyAccount } from '../models/PluggyAccount';
 import { PluggyTransaction } from '../models/PluggyTransaction';
-import { billMappingKey } from '../utils/billUtils';
+import { GENERIC_BANK_DESCRIPTIONS, isGenericBankDescription } from '../utils/pluggyUtils';
 import { MigrationDefinition } from './types';
 
-// Bank descriptions that name the payment method, not the payee. Each had a
+// GENERIC_BANK_DESCRIPTIONS name the payment method, not the payee. Each had a
 // BillMapping learned from one payment, which the sync then applied to every
 // payee: "pagamento de boleto" → estudo/Colégio booked the insurer, the court
 // fee and the card bill as school; "deb pix chave" → supermercado/Outros
 // booked every pix by key as groceries.
-export const GENERIC_BANK_DESCRIPTIONS = ['pagamento de boleto', 'deb pix chave'];
 
 // Only the current and the previous month were checked with the user; older
 // rows stay as they are.
@@ -48,7 +47,7 @@ export const migration: MigrationDefinition = {
       })
         .select('description importedExpenseIds')
         .lean<ImportedRow[]>()
-    ).filter(row => GENERIC_BANK_DESCRIPTIONS.includes(billMappingKey(row.description)));
+    ).filter(row => isGenericBankDescription(row.description));
 
     const result = { candidates: candidates.length, restaged: 0, expensesDeleted: 0, alreadyDeleted: 0, mappingsDeleted: 0 };
 
@@ -62,8 +61,13 @@ export const migration: MigrationDefinition = {
         continue;
       }
 
+      // Restage first, then delete. The two writes are not atomic (no
+      // transaction on a standalone Mongo), and the reverse order would let a
+      // crash in between leave an `imported` row pointing at deleted
+      // expenses — which a retry reads as "already deleted by hand" and skips
+      // forever. In this order the worst case is a still-visible expense next
+      // to a pending row, which the user can see and delete by hand.
       if (!dryRun) {
-        await Expense.deleteMany({ _id: { $in: live } });
         await PluggyTransaction.updateOne(
           { _id: row._id, status: 'imported' },
           {
@@ -77,6 +81,7 @@ export const migration: MigrationDefinition = {
             },
           }
         );
+        await Expense.deleteMany({ _id: { $in: live } });
       }
       result.restaged++;
       result.expensesDeleted += live.length;
