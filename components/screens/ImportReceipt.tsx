@@ -61,6 +61,19 @@ export default function ImportReceipt({ onImported }: { onImported: () => void }
   const [installments, setInstallments] = useState(1);
   const [scannerOpen, setScannerOpen] = useState(false);
 
+  // Every step swap replaces the page with one of a very different height, and
+  // the review step is long: it is left scrolled to its bottom, where Importar
+  // sits. Letting the short success screen clamp that scroll to 0 can leave iOS
+  // Safari hit-testing the fixed TabBar at its old offset (reported: the tabs
+  // were drawn but ignored taps, only the in-page button worked; Chromium does
+  // not reproduce it). Scrolling to the top
+  // explicitly, while the old step is still on screen, is a real scroll that
+  // moves the fixed layer's hit area along with it.
+  const goToStep = (next: 1 | 2 | 3) => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    setStep(next);
+  };
+
   const switchMode = (mode: 'pdf' | 'url') => {
     setInputMode(mode);
     setFile(null);
@@ -91,7 +104,7 @@ export default function ImportReceipt({ onImported }: { onImported: () => void }
         ...(item.qty !== undefined && item.qty > 0 && { resolvedUnitPrice: round2(item.unitPrice ?? item.value / item.qty) }),
       }))
     );
-    setStep(2);
+    goToStep(2);
   };
 
   // Takes the URL as an argument (not from state) so the QR scan callback can
@@ -294,7 +307,7 @@ export default function ImportReceipt({ onImported }: { onImported: () => void }
         return;
       }
       setImportedCount(Array.isArray(data) ? data.length : 0);
-      setStep(3);
+      goToStep(3);
     } catch {
       setError('Erro de rede ao importar gastos');
     } finally {
@@ -603,7 +616,7 @@ export default function ImportReceipt({ onImported }: { onImported: () => void }
 
         <div className="sticky bottom-0 -mx-3 sm:-mx-4 px-3 sm:px-4 py-3 bg-surface-1 border-t border-border flex gap-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <button
-            onClick={() => setStep(1)}
+            onClick={() => goToStep(1)}
             className="flex-1 py-2 border border-border-strong rounded text-sm font-bold hover:bg-surface-2"
           >
             Voltar
