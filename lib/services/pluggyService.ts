@@ -35,7 +35,8 @@ import {
   storedSeriesVerdict,
   SeriesVerdict,
   ClaimantRow,
-  CLAIMANT_STATUSES,
+  seriesClaimantFilter,
+  SKIPPABLE_SERIES_FILTER,
   SeriesRow,
   toIsoDate as narrowIsoDate,
   computeSyncWindow,
@@ -881,26 +882,16 @@ export interface AutoImportResult {
   skippedExisting: number;
 }
 
-// The staged rows that could claim the same stored series as `row`: POSTED
-// outflows of the same card, value (give or take a cent) and installment count.
-// Only POSTED rows count: a row imported by hand while still PENDING is usually
-// the same purchase Pluggy later re-posts under a new id, and counting it would
-// make that re-post look like a second purchase and book the series twice.
-async function claimantRows(row: SeriesRow & { pluggyId: string }): Promise<ClaimantRow[]> {
-  const amount = row.amount;
+// The staged rows that could claim the same stored series as `row` (see
+// seriesClaimantFilter).
+async function claimantRows(row: StagedSeriesRow): Promise<ClaimantRow[]> {
   return PluggyTransaction.find(
-    {
-      pluggyId: { $ne: row.pluggyId },
-      status: { $in: CLAIMANT_STATUSES },
-      pluggyStatus: 'POSTED',
-      direction: 'outflow',
-      cardBrand: row.cardBrand,
-      amount: { $gte: amount - 0.015, $lte: amount + 0.015 },
-      installmentTotal: row.installmentTotal,
-    },
+    seriesClaimantFilter(row),
     'amount date purchaseDate installmentCurrent installmentTotal paymentType cardBrand status'
   ).lean<ClaimantRow[]>();
 }
+
+type StagedSeriesRow = SeriesRow & { pluggyId: string; pluggyStatus: string };
 
 interface SeriesStanding {
   verdict: SeriesVerdict;
@@ -914,7 +905,7 @@ interface SeriesStanding {
 // series: the stored installments at the row's position in its window, every
 // candidate series' keys counted at once, and the claimant rows.
 async function seriesStanding(
-  row: SeriesRow & { pluggyId: string },
+  row: StagedSeriesRow,
   mode: 'automatic' | 'manual'
 ): Promise<SeriesStanding> {
   let copies: number;
@@ -945,9 +936,10 @@ async function seriesStanding(
 function seriesRow(
   row: InstanceType<typeof PluggyTransaction>,
   overrides: { paymentType?: string; cardBrand?: string } = {}
-): SeriesRow & { pluggyId: string } {
+): StagedSeriesRow {
   return {
     pluggyId: row.pluggyId,
+    pluggyStatus: row.pluggyStatus,
     amount: row.amount,
     date: row.date,
     purchaseDate: row.purchaseDate,
@@ -961,8 +953,8 @@ function seriesRow(
 const SERIES_DOUBT_REASON =
   'Pode já estar lançada: há uma compra igual no cartão e não dá para saber a qual linha ela corresponde.';
 
-// Over status: 'pending' POSTED credit rows that expand into an installment
-// group: when the row's whole series is already stored, the row is marked
+// Over status: 'pending' credit rows (PENDING or POSTED — see
+// SKIPPABLE_SERIES_FILTER) that expand into an installment group: when the row's whole series is already stored, the row is marked
 // skipped_existing so it leaves the review queue. Each monthly installment
 // arrives as its own Pluggy row, and the first one imported already expanded
 // the whole series — but autoImportExpenses only reaches the dedupe after a
@@ -973,13 +965,7 @@ const SERIES_DOUBT_REASON =
 // identical purchases is never mistaken for the first. Disabled accounts are
 // included on purpose — marking a row as already stored imports nothing.
 async function skipImportedSeries(result: AutoImportResult): Promise<void> {
-  const rows = await PluggyTransaction.find({
-    status: 'pending',
-    direction: 'outflow',
-    pluggyStatus: 'POSTED',
-    paymentType: 'credit',
-    installmentTotal: { $gt: 1 },
-  });
+  const rows = await PluggyTransaction.find(SKIPPABLE_SERIES_FILTER);
 
   for (const row of rows) {
     const { verdict } = await seriesStanding(seriesRow(row), 'automatic');
