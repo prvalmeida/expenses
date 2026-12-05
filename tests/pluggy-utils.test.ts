@@ -14,6 +14,8 @@ import {
   probedSeriesKeys,
   seriesOccurrence,
   seriesClaimants,
+  seriesClaimantFilter,
+  SKIPPABLE_SERIES_FILTER,
   storedSeriesVerdict,
   shouldIgnore,
   PLUGGY_IGNORE_RULES,
@@ -873,6 +875,33 @@ test('seriesOccurrence: 1 for a row that is not an installment group', () => {
     seriesOccurrence({ amount: 10, date: '2026-05-01', paymentType: 'pix' }, [{ amount: 10, date: '2026-05-01', paymentType: 'pix' }]),
     1
   );
+});
+
+// --- which rows the stored-series pass reads -----------------------------
+
+test('SKIPPABLE_SERIES_FILTER: PENDING card rows are checked too', () => {
+  // Live case (MERCADOLIVRE VAMPPETSH 5/10): the whole 10x series was stored,
+  // but the row stayed PENDING on Pluggy and the POSTED-only pass never saw it,
+  // so every month came back to Revisar.
+  assert.equal('pluggyStatus' in SKIPPABLE_SERIES_FILTER, false);
+  assert.equal(SKIPPABLE_SERIES_FILTER.status, 'pending');
+  assert.equal(SKIPPABLE_SERIES_FILTER.paymentType, 'credit');
+});
+
+test('seriesClaimantFilter: claimants share the row pluggyStatus', () => {
+  const row = { ...unanchoredRow, pluggyId: 'p-1', pluggyStatus: 'PENDING', amount: 64.66 };
+  const filter = seriesClaimantFilter(row);
+  // Two identical purchases on one statement are both PENDING: each must count
+  // the other, or both take the single stored copy.
+  assert.equal(filter.pluggyStatus, 'PENDING');
+  assert.deepEqual(filter.pluggyId, { $ne: 'p-1' });
+  assert.equal(filter.cardBrand, row.cardBrand);
+  assert.equal(filter.installmentTotal, row.installmentTotal);
+  assert.ok(filter.amount.$gte < 64.66 && filter.amount.$lte > 64.66);
+  assert.ok(filter.amount.$gte > 64.64 && filter.amount.$lte < 64.68);
+  // A POSTED row keeps ignoring PENDING rows: a re-post under a new id is the
+  // same purchase, not a second one.
+  assert.equal(seriesClaimantFilter({ ...row, pluggyStatus: 'POSTED' }).pluggyStatus, 'POSTED');
 });
 
 // --- seriesClaimants + storedSeriesVerdict: is the series stored? ---------
