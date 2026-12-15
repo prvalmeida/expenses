@@ -31,13 +31,13 @@ test('renders the day with expenses, incomes and a month total', () => {
   });
 
   const lines = message.split('\n');
-  assert.equal(lines[0], '🔄 Sync de 08/11 concluída');
+  assert.equal(lines[0], '☀️ Resumo de 08/11');
   assert.equal(lines[2], `Novos gastos (2) — ${brl(80.4)}`);
   assert.equal(lines[3], `• 07/11 iFood — ${brl(58.9)} · comida › Delivery`);
   // No subtype: the glyph would dangle.
   assert.equal(lines[4], `• 08/11 Uber — ${brl(21.5)} · transporte`);
   assert.ok(message.includes(`Novas receitas (1) — ${brl(3.07)}`));
-  assert.ok(message.includes(`Mês até agora (fluxo de caixa): ${brl(9870)}`));
+  assert.ok(message.includes(`💰 Gastos do mês até agora: ${brl(9870)}`));
 });
 
 test('says so when the day brought nothing, and stays quiet about healthy syncs', () => {
@@ -50,7 +50,7 @@ test('says so when the day brought nothing, and stays quiet about healthy syncs'
     },
   });
 
-  assert.equal(message, '🔄 Sync de 08/11 concluída\n\nNenhum gasto nem receita nova.');
+  assert.equal(message, '☀️ Resumo de 08/11\n\nNenhum gasto nem receita nova.');
 });
 
 test('caps the expense list and counts the rest', () => {
@@ -75,15 +75,17 @@ test('surfaces a failing account, a broken connection and anomalies', () => {
     today: '2026-11-08',
     digest: digest({ anomalies: 2, pending: { count: 12, total: 1204.1 } }),
     sync: {
-      accounts: [{ accountId: 'acc-1', name: 'Nubank', error: 'LOGIN_ERROR' }],
-      items: [{ itemId: 'item-1', label: 'Nubank', status: 'LOGIN_ERROR' }],
+      accounts: [{ accountId: 'acc-1', itemId: 'item-2', name: 'Nubank', error: 'LOGIN_ERROR' }],
+      items: [{ itemId: 'item-1', label: 'Pedro', status: 'LOGIN_ERROR' }],
     },
   });
 
-  assert.ok(message.includes('⚠️ Nubank: falhou ao sincronizar (LOGIN_ERROR)'));
-  assert.ok(message.includes('⚠️ Nubank: LOGIN_ERROR'));
-  assert.ok(message.includes(`⏳ 12 aguardando revisão — ${brl(1204.1)}`));
-  assert.ok(message.includes('🚨 2 transações em anomalia'));
+  assert.ok(message.includes('⚠️ Nubank: não consegui atualizar hoje'));
+  assert.ok(message.includes('⚠️ Pedro: o acesso ao banco expirou, reconecte no Meu Pluggy'));
+  assert.ok(message.includes(`⏳ 12 esperando sua revisão no app — ${brl(1204.1)}`));
+  assert.ok(message.includes('🚨 2 lançamentos estranhos para conferir no app'));
+  // The raw Pluggy code never reaches the chat.
+  assert.ok(!message.includes('LOGIN_ERROR'));
 });
 
 test('the header uses the full count even when the list is capped', () => {
@@ -110,13 +112,56 @@ test('the header uses the full count even when the list is capped', () => {
 test('a locked sync is reported as such, not as a failure', () => {
   const message = formatDigest({ today: '2026-11-08', digest: digest(), locked: true });
 
-  assert.equal(message.split('\n')[0], '⏳ Sync de 08/11 — outra execução ainda está rodando');
+  assert.deepEqual(message.split('\n').slice(0, 2), [
+    '☀️ Resumo de 08/11',
+    '⏳ A busca nos bancos ainda estava rodando, o resumo pode estar incompleto.',
+  ]);
 });
 
-test('a report-only run does not claim it synced', () => {
-  const message = formatDigest({ today: '2026-11-08', digest: digest(), synced: false });
+test('a report-only run (no sync body) reads like any other day', () => {
+  const message = formatDigest({ today: '2026-11-08', digest: digest(), sync: null });
 
-  assert.equal(message.split('\n')[0], '📊 Resumo de 08/11');
+  assert.equal(message, '☀️ Resumo de 08/11\n\nNenhum gasto nem receita nova.');
+});
+
+test('a broken connection is reported once, not again for each of its accounts', () => {
+  const message = formatDigest({
+    today: '2026-11-08',
+    digest: digest(),
+    sync: {
+      accounts: [
+        { accountId: 'acc-1', itemId: 'item-1', name: 'Nubank', error: '403: Forbidden' },
+        { accountId: 'acc-2', itemId: 'item-1', name: 'Caixa', error: '403: Forbidden' },
+        { accountId: 'acc-3', itemId: 'item-2', name: 'Inter', error: '500: boom' },
+      ],
+      items: [
+        { itemId: 'item-1', label: 'Pedro', status: 'LOGIN_ERROR' },
+        { itemId: 'item-2', label: 'Jéssica', status: 'UPDATED' },
+      ],
+    },
+  });
+
+  const warnings = message.split('\n').filter(line => line.startsWith('⚠️'));
+  assert.deepEqual(warnings, [
+    '⚠️ Pedro: o acesso ao banco expirou, reconecte no Meu Pluggy',
+    // Its connection is healthy, so the account failure is news on its own.
+    '⚠️ Inter: não consegui atualizar hoje',
+  ]);
+});
+
+test('a status without a plain-language message is never alerted, prototype keys included', () => {
+  const message = formatDigest({
+    today: '2026-11-08',
+    digest: digest(),
+    sync: {
+      items: [
+        { itemId: 'item-1', label: 'Pedro', status: 'UPDATING' },
+        { itemId: 'item-2', label: 'Jéssica', status: 'toString' },
+      ],
+    },
+  });
+
+  assert.ok(!message.includes('⚠️'));
 });
 
 test('WAITING_USER_ACTION is a broken connection, the transient MFA prompt is not', () => {
@@ -132,9 +177,9 @@ test('WAITING_USER_ACTION is a broken connection, the transient MFA prompt is no
     },
   });
 
-  assert.ok(message.includes('⚠️ Caixa: WAITING_USER_ACTION'));
-  assert.ok(message.includes('⚠️ Inter: OUTDATED'));
-  assert.ok(!message.includes('WAITING_USER_INPUT'));
+  assert.ok(message.includes('⚠️ Caixa: precisa de uma ação sua no Meu Pluggy'));
+  assert.ok(message.includes('⚠️ Inter: a conexão parou de atualizar, reconecte no Meu Pluggy'));
+  assert.ok(!message.includes('Nubank'));
 });
 
 test('a failed sync is reported in the header and the digest still goes out', () => {
@@ -148,18 +193,35 @@ test('a failed sync is reported in the header and the digest still goes out', ()
     locked: false,
   });
 
-  assert.equal(message.split('\n')[0], '⚠️ Sync de 08/11 falhou: 502: Bad Gateway');
+  assert.deepEqual(message.split('\n').slice(0, 2), [
+    '☀️ Resumo de 08/11',
+    '⚠️ Não consegui buscar as novidades dos bancos hoje, o resumo pode estar incompleto.',
+  ]);
+  assert.ok(!message.includes('502'));
   assert.ok(message.includes(`Novos gastos (1) — ${brl(21.5)}`));
 });
 
-test('a sync error carrying an HTML error page is cut to one short line', () => {
+test('a sync error carrying an HTML error page never leaks into the chat', () => {
   const html = `502: <!DOCTYPE html>\n<html lang="en-US">${'<div>x</div>'.repeat(50)}</html>`;
-  const header = formatDigest({ today: '2026-11-08', digest: digest(), syncError: html }).split('\n')[0];
+  const message = formatDigest({ today: '2026-11-08', digest: digest(), syncError: html });
 
-  assert.equal(header, '⚠️ Sync de 08/11 falhou: 502: <!DOCTYPE html>');
+  assert.ok(!message.includes('html'));
+  assert.ok(!message.includes('502'));
+});
 
-  const long = `500: ${'a'.repeat(300)}`;
-  const longHeader = formatDigest({ today: '2026-11-08', digest: digest(), syncError: long }).split('\n')[0];
-  assert.ok(longHeader.endsWith('…'));
-  assert.ok(longHeader.length < 160);
+test('a failed refresh is a plain sentence, not the Pluggy code', () => {
+  const message = formatDigest({
+    today: '2026-11-08',
+    digest: digest(),
+    sync: { items: [{ itemId: 'item-1', label: 'Elo Caixa', status: 'REFRESH_FAILED_TIMEOUT' }] },
+  });
+
+  assert.ok(message.includes('⚠️ Elo Caixa: não consegui atualizar essa conexão hoje'));
+  assert.ok(!message.includes('REFRESH_FAILED'));
+});
+
+test('one anomaly reads in the singular', () => {
+  const message = formatDigest({ today: '2026-11-08', digest: digest({ anomalies: 1 }) });
+
+  assert.ok(message.includes('🚨 1 lançamento estranho para conferir no app'));
 });

@@ -30,6 +30,8 @@ export interface DigestLike {
 
 export interface SyncAccountLike {
   accountId?: string;
+  /** The account's connection: a broken connection already explains its accounts' failures. */
+  itemId?: string;
   name?: string;
   error?: string;
 }
@@ -53,9 +55,7 @@ export interface DigestMessageInput {
   sync?: SyncLike | null;
   /** The sync answered `{ locked: true }`: another run holds the lock. */
   locked?: boolean;
-  /** False when the job ran with --no-sync: the header must not claim a sync. */
-  synced?: boolean;
-  /** The sync request itself failed (HTTP error, timeout): reported, not fatal. */
+  /** The sync request itself failed (HTTP error, timeout): one plain warning line, the detail goes to stderr. */
   syncError?: string | null;
   /** Month total by fluxo de caixa, for the "where the month stands" line. */
   monthToDate?: number | null;
@@ -66,25 +66,31 @@ export interface DigestMessageInput {
 const DEFAULT_MAX_EXPENSES = 15;
 const DEFAULT_MAX_INCOMES = 5;
 
-// Pluggy item statuses that mean "a human has to reconnect/login". OUTDATED and
-// WAITING_USER_ACTION (act in Meu Pluggy) are as actionable as LOGIN_ERROR.
-// WAITING_USER_INPUT is NOT: it is the transient MFA prompt during an update
-// (pluggy-node src/types/item.ts), healthy like UPDATED/UPDATING — alerting on
-// it would train the user to ignore the notice.
-const BROKEN_ITEM_STATUSES = new Set(['LOGIN_ERROR', 'OUTDATED', 'WAITING_USER_ACTION']);
+// What each Pluggy item status that needs a human means, in plain words: the
+// raw code tells the user nothing about what to do. The keys ARE the set of
+// broken statuses — one list, so a status cannot be alerted without a message.
+// OUTDATED and WAITING_USER_ACTION (act in Meu Pluggy) are as actionable as
+// LOGIN_ERROR. WAITING_USER_INPUT is NOT: it is the transient MFA prompt during
+// an update (pluggy-node src/types/item.ts), healthy like UPDATED/UPDATING —
+// alerting on it would train the user to ignore the notice.
+const ITEM_STATUS_MESSAGES: Readonly<Record<string, string>> = {
+  LOGIN_ERROR: 'o acesso ao banco expirou, reconecte no Meu Pluggy',
+  WAITING_USER_ACTION: 'precisa de uma ação sua no Meu Pluggy',
+  OUTDATED: 'a conexão parou de atualizar, reconecte no Meu Pluggy',
+};
 const BROKEN_STATUS_PREFIX = 'REFRESH_FAILED';
+const REFRESH_FAILED_MESSAGE = 'não consegui atualizar essa conexão hoje';
+
+const itemStatusMessage = (status: string): string | null =>
+  status.startsWith(BROKEN_STATUS_PREFIX)
+    ? REFRESH_FAILED_MESSAGE
+    : Object.hasOwn(ITEM_STATUS_MESSAGES, status)
+      ? ITEM_STATUS_MESSAGES[status]
+      : null;
 
 const shortDate = (isoDate: string): string => {
   const [, month, day] = isoDate.split('-');
   return `${day}/${month}`;
-};
-
-// A proxy error page arrives as a whole HTML document: one short line is
-// enough for the chat, the full body goes to stderr.
-const MAX_ERROR_LENGTH = 120;
-const shortError = (error: string): string => {
-  const line = error.split(/\r?\n/)[0].trim();
-  return line.length > MAX_ERROR_LENGTH ? `${line.slice(0, MAX_ERROR_LENGTH - 1)}…` : line;
 };
 
 const place = (expense: DigestExpenseLike): string =>
@@ -93,19 +99,26 @@ const place = (expense: DigestExpenseLike): string =>
 function syncWarnings(sync: SyncLike | null | undefined): string[] {
   if (!sync) return [];
 
-  const warnings: string[] = [];
+  const itemWarnings: string[] = [];
+  const brokenItemIds = new Set<string>();
+  for (const item of sync.items ?? []) {
+    const message = itemStatusMessage(item.status ?? '');
+    if (!message) continue;
+    if (item.itemId) brokenItemIds.add(item.itemId);
+    itemWarnings.push(`⚠️ ${item.label ?? 'Uma conexão'}: ${message}`);
+  }
+
+  // The account error is an API message (often an HTTP body): it goes to the
+  // logs, not to the chat. The chat only needs to know which account is stale —
+  // and not even that when its connection is already flagged above: a broken
+  // login fails every account under it, and the connection line says what to do.
+  const accountWarnings: string[] = [];
   for (const account of sync.accounts ?? []) {
     if (!account.error) continue;
-    const who = account.name ?? account.accountId ?? 'conta';
-    warnings.push(`⚠️ ${who}: falhou ao sincronizar (${account.error})`);
+    if (account.itemId && brokenItemIds.has(account.itemId)) continue;
+    accountWarnings.push(`⚠️ ${account.name ?? 'Uma conta'}: não consegui atualizar hoje`);
   }
-  for (const item of sync.items ?? []) {
-    const status = item.status ?? '';
-    if (!BROKEN_ITEM_STATUSES.has(status) && !status.startsWith(BROKEN_STATUS_PREFIX)) continue;
-    const who = item.label ?? item.itemId ?? 'conexão';
-    warnings.push(`⚠️ ${who}: ${status}`);
-  }
-  return warnings;
+  return [...itemWarnings, ...accountWarnings];
 }
 
 export function formatDigest(input: DigestMessageInput): string {
@@ -113,15 +126,13 @@ export function formatDigest(input: DigestMessageInput): string {
   const maxExpenses = input.maxExpenses ?? DEFAULT_MAX_EXPENSES;
   const maxIncomes = input.maxIncomes ?? DEFAULT_MAX_INCOMES;
 
-  const lines: string[] = [];
+  const lines: string[] = [`☀️ Resumo de ${shortDate(input.today)}`];
+  // Sync trouble is one plain line: the raw error already went to stderr (the
+  // cron log), and a status code means nothing in the chat.
   if (input.syncError) {
-    lines.push(`⚠️ Sync de ${shortDate(input.today)} falhou: ${shortError(input.syncError)}`);
+    lines.push('⚠️ Não consegui buscar as novidades dos bancos hoje, o resumo pode estar incompleto.');
   } else if (locked) {
-    lines.push(`⏳ Sync de ${shortDate(input.today)} — outra execução ainda está rodando`);
-  } else if (input.synced === false) {
-    lines.push(`📊 Resumo de ${shortDate(input.today)}`);
-  } else {
-    lines.push(`🔄 Sync de ${shortDate(input.today)} concluída`);
+    lines.push('⏳ A busca nos bancos ainda estava rodando, o resumo pode estar incompleto.');
   }
   lines.push('');
 
@@ -162,17 +173,20 @@ export function formatDigest(input: DigestMessageInput): string {
   if (digest.pending.count > 0) {
     lines.push('');
     lines.push(
-      `⏳ ${digest.pending.count} aguardando revisão — ${formatBRL(digest.pending.total)}`
+      `⏳ ${digest.pending.count} esperando sua revisão no app — ${formatBRL(digest.pending.total)}`
     );
   }
 
   if (digest.anomalies > 0) {
-    lines.push(`🚨 ${digest.anomalies} transaç${digest.anomalies > 1 ? 'ões' : 'ão'} em anomalia`);
+    const many = digest.anomalies > 1;
+    lines.push(
+      `🚨 ${digest.anomalies} ${many ? 'lançamentos estranhos' : 'lançamento estranho'} para conferir no app`
+    );
   }
 
   if (typeof input.monthToDate === 'number') {
     lines.push('');
-    lines.push(`Mês até agora (fluxo de caixa): ${formatBRL(input.monthToDate)}`);
+    lines.push(`💰 Gastos do mês até agora: ${formatBRL(input.monthToDate)}`);
   }
 
   return lines.join('\n');
