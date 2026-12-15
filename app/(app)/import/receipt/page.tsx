@@ -5,5 +5,5 @@ import ImportReceipt from '@/components/screens/ImportReceipt';
 
 export default function Page() {
   const router = useRouter();
-  return <ImportReceipt onImported={() => router.push('/transactions')} />;
+  return <ImportReceipt onImported={() => router.push('/')} />;
 }

@@ -622,6 +622,43 @@ export interface ClaimantRow extends SeriesRow {
   status: string;
 }
 
+// The staged rows that could claim the same stored series as `row`, as a query:
+// outflows of the same card, value (give or take a cent) and installment count,
+// in the same pluggyStatus as `row`.
+//
+// Same status, not POSTED only: on the live connectors almost every card row
+// stays PENDING for good (the open fatura's rows drop out of the fetch window
+// before Pluggy ever posts them), so a POSTED-only rule left PENDING rows with
+// no claimants at all — two identical purchases on one statement both took the
+// single stored copy. Restricting to the row's own status still keeps the case
+// the POSTED rule was for: a row resolved while PENDING that Pluggy re-posts as
+// POSTED under a new id is the same purchase, not a second one, and the status
+// change is what tells them apart.
+export function seriesClaimantFilter(row: SeriesRow & { pluggyId: string; pluggyStatus: string }) {
+  return {
+    pluggyId: { $ne: row.pluggyId },
+    status: { $in: CLAIMANT_STATUSES },
+    pluggyStatus: row.pluggyStatus,
+    direction: 'outflow',
+    cardBrand: row.cardBrand,
+    amount: { $gte: row.amount - 0.015, $lte: row.amount + 0.015 },
+    installmentTotal: row.installmentTotal,
+  };
+}
+
+// The rows skipImportedSeries checks: every credit installment still in review,
+// PENDING included. Marking a row skipped_existing imports nothing, so the
+// "a PENDING row can still change or vanish" rule that keeps auto-import on
+// POSTED rows does not apply — and with the live connectors leaving card rows
+// PENDING, a POSTED-only pass let every month of a stored series back into
+// Revisar.
+export const SKIPPABLE_SERIES_FILTER = {
+  status: 'pending',
+  direction: 'outflow',
+  paymentType: 'credit',
+  installmentTotal: { $gt: 1 },
+} as const;
+
 export interface SeriesClaimants {
   // Rows that already left the queue — each one either booked a copy or
   // was matched to one.
@@ -630,8 +667,7 @@ export interface SeriesClaimants {
   pending: number;
 }
 
-// `others` are the POSTED staged rows of the same card, value (give or take a
-// cent) and installment count, excluding `row` itself.
+// `others` are the staged rows seriesClaimantFilter returns for `row`.
 export function seriesClaimants(row: SeriesRow, others: ClaimantRow[]): SeriesClaimants {
   const resolvedRows = others.filter(other => other.status === 'imported' || other.status === 'skipped_existing');
   const probe = ownInstallmentProbe(row);

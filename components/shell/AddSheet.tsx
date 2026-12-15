@@ -4,7 +4,14 @@ import Link from 'next/link';
 import Sheet from './Sheet';
 import { ADD_ACTIONS, ICON_STROKE } from './nav';
 
-export default function AddSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+type Props = {
+  open: boolean;
+  onClose: () => void;
+  // Called with the chosen action's href, before the navigation runs.
+  onSelect: (href: string) => void;
+};
+
+export default function AddSheet({ open, onClose, onSelect }: Props) {
   return (
     <Sheet open={open} title="Adicionar" onClose={onClose}>
       <ul className="-mx-2 flex flex-col">
@@ -12,7 +19,10 @@ export default function AddSheet({ open, onClose }: { open: boolean; onClose: ()
           <li key={href}>
             <Link
               href={href}
-              onClick={onClose}
+              onClick={() => {
+                onSelect(href);
+                onClose();
+              }}
               className="flex min-h-14 items-center gap-3 rounded-control p-2 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
             >
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-control bg-accent-soft text-accent">
