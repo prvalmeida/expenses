@@ -30,6 +30,8 @@ export interface DigestLike {
 
 export interface SyncAccountLike {
   accountId?: string;
+  /** The account's connection: a broken connection already explains its accounts' failures. */
+  itemId?: string;
   name?: string;
   error?: string;
 }
@@ -53,8 +55,6 @@ export interface DigestMessageInput {
   sync?: SyncLike | null;
   /** The sync answered `{ locked: true }`: another run holds the lock. */
   locked?: boolean;
-  /** False when the job ran with --no-sync. The header never mentions the sync, so it reads the same. */
-  synced?: boolean;
   /** The sync request itself failed (HTTP error, timeout): one plain warning line, the detail goes to stderr. */
   syncError?: string | null;
   /** Month total by fluxo de caixa, for the "where the month stands" line. */
@@ -66,13 +66,27 @@ export interface DigestMessageInput {
 const DEFAULT_MAX_EXPENSES = 15;
 const DEFAULT_MAX_INCOMES = 5;
 
-// Pluggy item statuses that mean "a human has to reconnect/login". OUTDATED and
-// WAITING_USER_ACTION (act in Meu Pluggy) are as actionable as LOGIN_ERROR.
-// WAITING_USER_INPUT is NOT: it is the transient MFA prompt during an update
-// (pluggy-node src/types/item.ts), healthy like UPDATED/UPDATING — alerting on
-// it would train the user to ignore the notice.
-const BROKEN_ITEM_STATUSES = new Set(['LOGIN_ERROR', 'OUTDATED', 'WAITING_USER_ACTION']);
+// What each Pluggy item status that needs a human means, in plain words: the
+// raw code tells the user nothing about what to do. The keys ARE the set of
+// broken statuses — one list, so a status cannot be alerted without a message.
+// OUTDATED and WAITING_USER_ACTION (act in Meu Pluggy) are as actionable as
+// LOGIN_ERROR. WAITING_USER_INPUT is NOT: it is the transient MFA prompt during
+// an update (pluggy-node src/types/item.ts), healthy like UPDATED/UPDATING —
+// alerting on it would train the user to ignore the notice.
+const ITEM_STATUS_MESSAGES: Readonly<Record<string, string>> = {
+  LOGIN_ERROR: 'o acesso ao banco expirou, reconecte no Meu Pluggy',
+  WAITING_USER_ACTION: 'precisa de uma ação sua no Meu Pluggy',
+  OUTDATED: 'a conexão parou de atualizar, reconecte no Meu Pluggy',
+};
 const BROKEN_STATUS_PREFIX = 'REFRESH_FAILED';
+const REFRESH_FAILED_MESSAGE = 'não consegui atualizar essa conexão hoje';
+
+const itemStatusMessage = (status: string): string | null =>
+  status.startsWith(BROKEN_STATUS_PREFIX)
+    ? REFRESH_FAILED_MESSAGE
+    : Object.hasOwn(ITEM_STATUS_MESSAGES, status)
+      ? ITEM_STATUS_MESSAGES[status]
+      : null;
 
 const shortDate = (isoDate: string): string => {
   const [, month, day] = isoDate.split('-');
@@ -82,38 +96,29 @@ const shortDate = (isoDate: string): string => {
 const place = (expense: DigestExpenseLike): string =>
   expense.subtype ? `${expense.type} › ${expense.subtype}` : expense.type;
 
-// What each broken status means for the user, in plain words: the raw Pluggy
-// code tells him nothing about what to do.
-const ITEM_STATUS_MESSAGES: Record<string, string> = {
-  LOGIN_ERROR: 'o acesso ao banco expirou, reconecte no Meu Pluggy',
-  WAITING_USER_ACTION: 'precisa de uma ação sua no Meu Pluggy',
-  OUTDATED: 'a conexão parou de atualizar, reconecte no Meu Pluggy',
-};
-const REFRESH_FAILED_MESSAGE = 'não consegui atualizar essa conexão hoje';
-
 function syncWarnings(sync: SyncLike | null | undefined): string[] {
   if (!sync) return [];
 
-  const warnings: string[] = [];
+  const itemWarnings: string[] = [];
+  const brokenItemIds = new Set<string>();
+  for (const item of sync.items ?? []) {
+    const message = itemStatusMessage(item.status ?? '');
+    if (!message) continue;
+    if (item.itemId) brokenItemIds.add(item.itemId);
+    itemWarnings.push(`⚠️ ${item.label ?? 'Uma conexão'}: ${message}`);
+  }
+
   // The account error is an API message (often an HTTP body): it goes to the
-  // logs, not to the chat. The chat only needs to know which account is stale.
+  // logs, not to the chat. The chat only needs to know which account is stale —
+  // and not even that when its connection is already flagged above: a broken
+  // login fails every account under it, and the connection line says what to do.
+  const accountWarnings: string[] = [];
   for (const account of sync.accounts ?? []) {
     if (!account.error) continue;
-    const who = account.name ?? 'Uma conta';
-    warnings.push(`⚠️ ${who}: não consegui atualizar hoje`);
+    if (account.itemId && brokenItemIds.has(account.itemId)) continue;
+    accountWarnings.push(`⚠️ ${account.name ?? 'Uma conta'}: não consegui atualizar hoje`);
   }
-  for (const item of sync.items ?? []) {
-    const status = item.status ?? '';
-    const message = status.startsWith(BROKEN_STATUS_PREFIX)
-      ? REFRESH_FAILED_MESSAGE
-      : BROKEN_ITEM_STATUSES.has(status)
-        ? ITEM_STATUS_MESSAGES[status]
-        : null;
-    if (!message) continue;
-    const who = item.label ?? 'Uma conexão';
-    warnings.push(`⚠️ ${who}: ${message}`);
-  }
-  return warnings;
+  return [...itemWarnings, ...accountWarnings];
 }
 
 export function formatDigest(input: DigestMessageInput): string {

@@ -157,7 +157,6 @@ async function main() {
       digest,
       sync: sync as Parameters<typeof formatDigest>[0]['sync'],
       locked,
-      synced: args.sync,
       syncError,
       monthToDate,
     })

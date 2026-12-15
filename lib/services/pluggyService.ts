@@ -756,6 +756,9 @@ async function withSyncLock<T>(fn: () => Promise<T>): Promise<T | null> {
 }
 
 export interface SyncAllAccountResult extends SyncAccountResult {
+  // The connection the account belongs to: lets the digest fold a failing
+  // account into its broken connection's warning instead of repeating it.
+  itemId?: string;
   error?: string;
 }
 
@@ -788,12 +791,12 @@ async function syncAllAccounts({ dryRun = false }: { dryRun?: boolean } = {}): P
   }
 
   const accounts = await PluggyAccount.find({ enabled: true })
-    .select('accountId name')
-    .lean<{ accountId: string; name?: string }[]>();
+    .select('accountId name itemId')
+    .lean<{ accountId: string; name?: string; itemId?: string }[]>();
   const accountResults: SyncAllAccountResult[] = [];
-  for (const { accountId, name } of accounts) {
+  for (const { accountId, name, itemId } of accounts) {
     try {
-      accountResults.push({ ...(await syncAccount(accountId, { dryRun })), name });
+      accountResults.push({ ...(await syncAccount(accountId, { dryRun })), name, itemId });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       // Collected per account so one failing bank cannot stop the others — but
@@ -805,6 +808,7 @@ async function syncAllAccounts({ dryRun = false }: { dryRun?: boolean } = {}): P
       accountResults.push({
         accountId,
         name,
+        itemId,
         fetched: 0,
         created: 0,
         updated: 0,

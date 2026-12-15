@@ -75,13 +75,13 @@ test('surfaces a failing account, a broken connection and anomalies', () => {
     today: '2026-11-08',
     digest: digest({ anomalies: 2, pending: { count: 12, total: 1204.1 } }),
     sync: {
-      accounts: [{ accountId: 'acc-1', name: 'Nubank', error: 'LOGIN_ERROR' }],
-      items: [{ itemId: 'item-1', label: 'Nubank', status: 'LOGIN_ERROR' }],
+      accounts: [{ accountId: 'acc-1', itemId: 'item-2', name: 'Nubank', error: 'LOGIN_ERROR' }],
+      items: [{ itemId: 'item-1', label: 'Pedro', status: 'LOGIN_ERROR' }],
     },
   });
 
   assert.ok(message.includes('⚠️ Nubank: não consegui atualizar hoje'));
-  assert.ok(message.includes('⚠️ Nubank: o acesso ao banco expirou, reconecte no Meu Pluggy'));
+  assert.ok(message.includes('⚠️ Pedro: o acesso ao banco expirou, reconecte no Meu Pluggy'));
   assert.ok(message.includes(`⏳ 12 esperando sua revisão no app — ${brl(1204.1)}`));
   assert.ok(message.includes('🚨 2 lançamentos estranhos para conferir no app'));
   // The raw Pluggy code never reaches the chat.
@@ -118,10 +118,50 @@ test('a locked sync is reported as such, not as a failure', () => {
   ]);
 });
 
-test('a report-only run reads like any other day', () => {
-  const message = formatDigest({ today: '2026-11-08', digest: digest(), synced: false });
+test('a report-only run (no sync body) reads like any other day', () => {
+  const message = formatDigest({ today: '2026-11-08', digest: digest(), sync: null });
 
-  assert.equal(message.split('\n')[0], '☀️ Resumo de 08/11');
+  assert.equal(message, '☀️ Resumo de 08/11\n\nNenhum gasto nem receita nova.');
+});
+
+test('a broken connection is reported once, not again for each of its accounts', () => {
+  const message = formatDigest({
+    today: '2026-11-08',
+    digest: digest(),
+    sync: {
+      accounts: [
+        { accountId: 'acc-1', itemId: 'item-1', name: 'Nubank', error: '403: Forbidden' },
+        { accountId: 'acc-2', itemId: 'item-1', name: 'Caixa', error: '403: Forbidden' },
+        { accountId: 'acc-3', itemId: 'item-2', name: 'Inter', error: '500: boom' },
+      ],
+      items: [
+        { itemId: 'item-1', label: 'Pedro', status: 'LOGIN_ERROR' },
+        { itemId: 'item-2', label: 'Jéssica', status: 'UPDATED' },
+      ],
+    },
+  });
+
+  const warnings = message.split('\n').filter(line => line.startsWith('⚠️'));
+  assert.deepEqual(warnings, [
+    '⚠️ Pedro: o acesso ao banco expirou, reconecte no Meu Pluggy',
+    // Its connection is healthy, so the account failure is news on its own.
+    '⚠️ Inter: não consegui atualizar hoje',
+  ]);
+});
+
+test('a status without a plain-language message is never alerted, prototype keys included', () => {
+  const message = formatDigest({
+    today: '2026-11-08',
+    digest: digest(),
+    sync: {
+      items: [
+        { itemId: 'item-1', label: 'Pedro', status: 'UPDATING' },
+        { itemId: 'item-2', label: 'Jéssica', status: 'toString' },
+      ],
+    },
+  });
+
+  assert.ok(!message.includes('⚠️'));
 });
 
 test('WAITING_USER_ACTION is a broken connection, the transient MFA prompt is not', () => {
