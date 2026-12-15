@@ -74,6 +74,23 @@ async function request(
   return { ok: response.ok, status: response.status, body: await readBody(response) };
 }
 
+// The chat gets plain-language warnings only; the raw account errors and
+// Pluggy statuses stay in the cron log for debugging.
+function logSyncProblems(sync: unknown): void {
+  const body = sync as {
+    accounts?: { accountId?: string; name?: string; error?: string }[];
+    items?: { itemId?: string; label?: string; status?: string }[];
+  } | null;
+  for (const account of body?.accounts ?? []) {
+    if (account.error) console.error(`conta ${account.name ?? account.accountId}: ${account.error}`);
+  }
+  for (const item of body?.items ?? []) {
+    if (item.status && item.status !== 'UPDATED') {
+      console.error(`conexão ${item.label ?? item.itemId}: ${item.status}`);
+    }
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.apiKey) {
@@ -132,6 +149,7 @@ async function main() {
 
   // The sync body is wrapped in the API envelope: { data: { sync, autoImport? } }.
   const sync = (syncBody as { data?: { sync?: unknown } } | null)?.data?.sync ?? null;
+  logSyncProblems(sync);
 
   console.log(
     formatDigest({
