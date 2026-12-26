@@ -48,6 +48,9 @@ COPY --from=builder --chown=nextjs:nodejs /app/node_modules/pdfjs-dist/node_modu
 # standalone ships pdf.mjs alone and every upload dies with
 # "Setting up fake worker failed: Cannot find module ... pdf.worker.mjs".
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs ./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs
+# pdf-parse v2 (receipt PDFs) bundles its own pdfjs and spawns the fake worker
+# from its own dist folder, so its worker needs the same explicit copy.
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs ./node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs
 
 USER nextjs
 EXPOSE 3000
