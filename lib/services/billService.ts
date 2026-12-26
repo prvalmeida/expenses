@@ -1,10 +1,10 @@
-import path from 'path';
 import { CardBrand, ConfirmedBillItem, NewBillMapping, ParsedBillItem } from '@/types';
 import connectToDatabase from '../mongodb';
 import Expense from '../models/Expense';
 import { BillMapping } from '../models/BillMapping';
 import { CardCycle } from '../models/CardCycle';
 import { parseBillText, extractClosingDate, extractFullDueDate, billMappingKey } from '../utils/billUtils';
+import { extractPdfText } from '../utils/pdfText';
 import { getExpenseCategories } from '../utils/categoryUtils';
 import { buildExpenseDocuments, insertDedupedExpenseDocuments } from './expenseService';
 import { installmentKey, installmentKeyId } from '../utils/installmentKeys';
@@ -42,62 +42,9 @@ export interface ParseBillResult {
   dueDate: string | null;
 }
 
-// pdfjs-dist v5 legacy build ships ESM only; dynamic import is required for Node.js compatibility
-// useWorkerFetch + isEvalSupported=false disables browser-only features
-async function getPdfjs() {
-  return import('pdfjs-dist/legacy/build/pdf.mjs');
-}
-
-// Coordinate-aware text reconstruction. Some statement PDFs are rendered glyph-by-glyph
-// (each item is a single character), so the naive `item.str + ' '` join inserts a space
-// between every letter and breaks the parsers. Instead, derive spacing from item geometry:
-// insert a newline when y changes, and a space only when there is a real horizontal gap
-// between consecutive items. This keeps glued glyphs as words while preserving the
-// multi-space column separators (\s{2,}) the bill parsers rely on.
-function reconstructPageText(
-  items: Array<{ str: string; transform: number[]; width: number }>
-): string {
-  let out = '';
-  let prevY: number | null = null;
-  let prevEndX = 0;
-  for (const it of items) {
-    if (it.str === undefined || it.transform === undefined) continue;
-    const x = it.transform[4];
-    const y = it.transform[5];
-    const w = it.width ?? 0;
-    if (prevY === null) {
-      out += it.str;
-    } else if (Math.abs(y - prevY) > 2) {
-      out += '\n' + it.str; // new line (y changed)
-    } else {
-      const gap = x - prevEndX;
-      const charW = w && it.str.length ? w / it.str.length : 3;
-      if (gap > charW * 0.5) {
-        const n = Math.min(Math.max(1, Math.round(gap / charW)), 6);
-        out += ' '.repeat(n) + it.str; // real gap → space(s)
-      } else {
-        out += it.str; // glued glyphs → no space
-      }
-    }
-    prevY = y;
-    prevEndX = x + w;
-  }
-  return out;
-}
-
 async function extractBillText(data: Uint8Array, password: string): Promise<string> {
-  const pdfjsLib = await getPdfjs();
-  const standardFontDataUrl = `file://${path.join(process.cwd(), 'node_modules/pdfjs-dist/standard_fonts')}/`;
-
-  let pdf;
   try {
-    const loadingTask = pdfjsLib.getDocument({
-      data,
-      password,
-      useWorkerFetch: false,
-      standardFontDataUrl,
-    });
-    pdf = await loadingTask.promise;
+    return await extractPdfText(data, password);
   } catch (err: unknown) {
     const isPasswordError =
       err instanceof Error &&
@@ -107,17 +54,6 @@ async function extractBillText(data: Uint8Array, password: string): Promise<stri
     }
     throw err;
   }
-
-  const pageTexts: string[] = [];
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    const content = await page.getTextContent();
-    pageTexts.push(
-      reconstructPageText(content.items as Array<{ str: string; transform: number[]; width: number }>)
-    );
-  }
-
-  return pageTexts.join('\n');
 }
 
 // Flags rows matching an already-stored (date, value) pair. Advisory only —

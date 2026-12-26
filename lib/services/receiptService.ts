@@ -1,4 +1,3 @@
-import { createRequire } from 'module';
 import { ConfirmedReceiptItem } from '@/types';
 import connectToDatabase from '../mongodb';
 import Expense from '../models/Expense';
@@ -10,10 +9,7 @@ import { getExpenseCategories } from '../utils/categoryUtils';
 import { interpretAndCrossReference, ParseResponse } from '../utils/receiptUtils';
 import { isAllowedSefazUrl } from '../utils/sefazUrl';
 import { ApiError } from '../api/respond';
-
-const require = createRequire(import.meta.url);
-type PdfData = { text: string; numpages: number };
-const pdfParse: (buffer: Buffer) => Promise<PdfData> = require('pdf-parse');
+import { extractPdfText } from '../utils/pdfText';
 
 const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 1500;
@@ -74,16 +70,16 @@ async function fetchReceiptText(url: string): Promise<{ text: string; httpStatus
 }
 
 export async function parseReceiptFromPdf(buffer: Buffer): Promise<ParseResponse> {
-  const parsed = await pdfParse(buffer);
+  const text = await extractPdfText(buffer);
 
-  if (!parsed.text.trim()) {
+  if (!text.trim()) {
     throw new ApiError(
       'DOCUMENT_UNREADABLE',
       'PDF não contém texto extraível. Possível PDF escaneado sem OCR.'
     );
   }
 
-  return interpretAndCrossReference(parsed.text);
+  return interpretAndCrossReference(text);
 }
 
 export async function parseReceiptFromUrl(url: string): Promise<ParseResponse> {

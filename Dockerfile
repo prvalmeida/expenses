@@ -38,9 +38,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 # the optional @napi-rs/canvas. Next's output tracing cannot see that dependency
 # (node_utils.js loads it through a runtime createRequire inside try/catch), so
 # it must be copied explicitly or importing pdf.mjs throws ReferenceError.
-# The install has two copies (0.1.100 under pdfjs-dist, 0.1.80 hoisted for
-# pdf-parse's nested pdfjs-dist); only the newer is shipped, at the hoisted path
-# where upward resolution reaches it from both — it satisfies both ranges.
+# The lockfile nests it under pdfjs-dist; it ships at the hoisted path, where
+# upward resolution reaches it.
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/pdfjs-dist/node_modules/@napi-rs ./node_modules/@napi-rs
 
 # Same blind spot for the worker: pdf.mjs spawns a "fake worker" in Node by
