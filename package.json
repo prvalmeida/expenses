@@ -20,14 +20,12 @@
     "test:api:prod": "cd bruno && bru run . -r --env prod --sandbox developer --exclude-tags external"
   },
   "dependencies": {
-    "@types/pdf-parse": "^1.1.5",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.460.0",
     "mongodb": "^7.0.0",
     "mongoose": "^9.0.2",
     "next": "16.1.1",
     "openai": "^6.37.0",
-    "pdf-parse": "^2.4.5",
     "pdfjs-dist": "^5.7.284",
     "react": "19.2.3",
     "react-dom": "19.2.3",

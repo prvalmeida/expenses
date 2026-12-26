@@ -38,9 +38,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 # the optional @napi-rs/canvas. Next's output tracing cannot see that dependency
 # (node_utils.js loads it through a runtime createRequire inside try/catch), so
 # it must be copied explicitly or importing pdf.mjs throws ReferenceError.
-# The install has two copies (0.1.100 under pdfjs-dist, 0.1.80 hoisted for
-# pdf-parse's nested pdfjs-dist); only the newer is shipped, at the hoisted path
-# where upward resolution reaches it from both — it satisfies both ranges.
+# The lockfile nests it under pdfjs-dist; it ships at the hoisted path, where
+# upward resolution reaches it.
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/pdfjs-dist/node_modules/@napi-rs ./node_modules/@napi-rs
 
 # Same blind spot for the worker: pdf.mjs spawns a "fake worker" in Node by
@@ -48,9 +47,6 @@ COPY --from=builder --chown=nextjs:nodejs /app/node_modules/pdfjs-dist/node_modu
 # standalone ships pdf.mjs alone and every upload dies with
 # "Setting up fake worker failed: Cannot find module ... pdf.worker.mjs".
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs ./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs
-# pdf-parse v2 (receipt PDFs) bundles its own pdfjs and spawns the fake worker
-# from its own dist folder, so its worker needs the same explicit copy.
-COPY --from=builder --chown=nextjs:nodejs /app/node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs ./node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs
 
 USER nextjs
 EXPOSE 3000

@@ -1,6 +1,6 @@
 // SEFAZ URL allowlist — the SSRF guard for every path that fetches a receipt
 // URL server-side. Lives here (not in receiptService) so the client-side QR
-// scanner can validate a scanned link without importing mongoose/pdf-parse
+// scanner can validate a scanned link without importing mongoose/pdfjs-dist
 // into the browser bundle. receiptService imports it too; there is exactly
 // one owner of this list.
 
